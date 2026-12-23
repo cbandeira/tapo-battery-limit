@@ -1,8 +1,8 @@
-# limite-bateria
+# tapo-battery-limit
 
 A Linux tray icon that keeps your laptop battery at a charge limit you choose, by switching a
 **TP-Link Tapo P110** smart plug over the local network. It is meant for laptops whose firmware
-has no charge limit of its own. ("Limite de bateria" is Portuguese for "battery limit".)
+has no charge limit of its own.
 
 If `/sys/class/power_supply/BAT0/charge_control_end_threshold` exists on your laptop, you don't
 need this: the hardware can already do it.
@@ -34,7 +34,7 @@ change it in the **Language** menu.
 - Python 3.11 or later, with systemd and a tray that supports AppIndicator (on GNOME, the
   AppIndicator extension, which Ubuntu enables by default)
 - A battery named `BAT0` and a charger named `ADP1` in `/sys/class/power_supply`. If yours have
-  other names, such as `AC`, change `ler_energia()` in `controle.py`.
+  other names, such as `AC`, change `read_system_power()` in `controller.py`.
 - A Tapo P110 already set up in the Tapo app, on the same network as the laptop
 
 It has been tested on one machine only: Ubuntu with GNOME on Wayland, and a P110 (BR).
@@ -48,8 +48,8 @@ sudo apt install python3-venv python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicat
 ## Install
 
 ```bash
-git clone https://github.com/cbandeira/limite-bateria.git
-cd limite-bateria
+git clone https://github.com/cbandeira/tapo-battery-limit.git
+cd tapo-battery-limit
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install -r requirements.txt
 ```
@@ -57,38 +57,38 @@ python3 -m venv --system-site-packages .venv
 Find the MAC address of your plug:
 
 ```bash
-.venv/bin/python controle.py
+.venv/bin/python controller.py
 ```
 
 Save it in the configuration file, replacing the example address:
 
 ```bash
-mkdir -p ~/.config/limite-bateria
-echo '{"mac": "AA:BB:CC:DD:EE:FF"}' > ~/.config/limite-bateria/config.json
+mkdir -p ~/.config/tapo-battery-limit
+echo '{"mac": "AA:BB:CC:DD:EE:FF"}' > ~/.config/tapo-battery-limit/config.json
 ```
 
 Start the app now and at every login:
 
 ```bash
 mkdir -p ~/.config/systemd/user
-sed "s|@DIR@|$PWD|" limite-bateria.service > ~/.config/systemd/user/limite-bateria.service
+sed "s|@DIR@|$PWD|" tapo-battery-limit.service > ~/.config/systemd/user/tapo-battery-limit.service
 systemctl --user daemon-reload
-systemctl --user enable --now limite-bateria
+systemctl --user enable --now tapo-battery-limit
 ```
 
 The app asks for your Tapo account on first run. The limit starts off; turn it on from the menu.
 
 ## Configuration
 
-`~/.config/limite-bateria/config.json`. Restart the app after editing it by hand.
+`~/.config/tapo-battery-limit/config.json`. Restart the app after editing it by hand.
 
 | Key | Meaning | Default |
 |---|---|---|
-| `limite` | Charge limit, in % | `60` |
-| `margem` | How many points below the limit charging resumes | `5` |
-| `ativo` | Whether the limit is on | `false` |
+| `limit` | Charge limit, in % | `60` |
+| `margin` | How many points below the limit charging resumes | `5` |
+| `enabled` | Whether the limit is on | `false` |
 | `mac` | MAC address of the plug | none |
-| `idioma` | `"pt"`, `"en"`, or empty to follow the system | empty |
+| `language` | `"pt"`, `"en"`, or empty to follow the system | empty |
 
 ## Privacy
 
@@ -98,9 +98,9 @@ whose MAC address you configured, over the local network. Control doesn't go thr
 ## Troubleshooting
 
 ```bash
-systemctl --user restart limite-bateria
-journalctl --user -u limite-bateria -f
-.venv/bin/python test_controle.py
+systemctl --user restart tapo-battery-limit
+journalctl --user -u tapo-battery-limit -f
+.venv/bin/python test_controller.py
 ```
 
 The plug's newer firmware uses the TPAP protocol, which the `tapo` library supports, so

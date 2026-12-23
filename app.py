@@ -1,269 +1,311 @@
 """Tray icon that keeps the battery at a chosen limit using a Tapo smart plug."""
+
 import asyncio
 import json
 import os
 import threading
 
 import gi
+
 gi.require_version("Gtk", "3.0")
 gi.require_version("AyatanaAppIndicator3", "0.1")
 gi.require_version("Secret", "1")
 gi.require_version("Notify", "0.7")
 from gi.repository import AyatanaAppIndicator3 as AI, Gio, GLib, Gtk, Notify, Secret
 
-from controle import Config, Controle, Tomada, ler_energia
-from textos import IDIOMAS, idioma_do_sistema, traduzir
+from controller import Config, Controller, Plug, read_system_power
+from texts import LANGUAGES, system_language, translate
 
-INTERVALO = 30
-CHAVEIRO = Secret.Schema.new("br.limite-bateria", Secret.SchemaFlags.NONE,
-                             {"app": Secret.SchemaAttributeType.STRING})
-ATRIBUTOS = {"app": "limite-bateria"}
-
-
-def ler_login():
-    texto = Secret.password_lookup_sync(CHAVEIRO, ATRIBUTOS, None)
-    return tuple(json.loads(texto)) if texto else None
+INTERVAL = 30
+KEYRING = Secret.Schema.new(
+    "io.github.cbandeira.tapo-battery-limit",
+    Secret.SchemaFlags.NONE,
+    {"app": Secret.SchemaAttributeType.STRING},
+)
+ATTRIBUTES = {"app": "tapo-battery-limit"}
 
 
-def salvar_login(cred, rotulo):
-    Secret.password_store_sync(CHAVEIRO, ATRIBUTOS, Secret.COLLECTION_DEFAULT,
-                               rotulo, json.dumps(cred), None)
+def load_login():
+    text = Secret.password_lookup_sync(KEYRING, ATTRIBUTES, None)
+    return tuple(json.loads(text)) if text else None
+
+
+def save_login(cred, label):
+    Secret.password_store_sync(
+        KEYRING, ATTRIBUTES, Secret.COLLECTION_DEFAULT, label, json.dumps(cred), None
+    )
 
 
 class App:
     def __init__(self):
-        self.cfg = Config.ler()
+        self.cfg = Config.load()
         self.loop = asyncio.new_event_loop()
-        self.acordar = asyncio.Event()
-        self.ctl = Controle(self.cfg, Tomada(self.cfg.mac), self.avisar)
-        self.inibidor = None
-        self.atualizando = False
-        self.montar_menu()
-        self.vigiar_suspensao()
+        self.wake = asyncio.Event()
+        self.ctl = Controller(self.cfg, Plug(self.cfg.mac), self.notify)
+        self.inhibitor = None
+        self.refreshing = False
+        self.build_menu()
+        self.watch_suspend()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
         try:
-            cred = ler_login()
+            cred = load_login()
         except GLib.Error as e:
             cred = None
             print(e.message, flush=True)
-            self.avisar("chaveiro")
+            self.notify("keyring")
         if cred:
-            self.ctl.novas_credenciais(cred)
+            self.ctl.set_credentials(cred)
         else:
-            GLib.idle_add(self.pedir_login)
-        asyncio.run_coroutine_threadsafe(self.ciclo(), self.loop)
+            GLib.idle_add(self.ask_login)
+        asyncio.run_coroutine_threadsafe(self.cycle(), self.loop)
 
     @property
-    def idioma(self):
-        return self.cfg.idioma or idioma_do_sistema(GLib.get_language_names())
+    def language(self):
+        return self.cfg.language or system_language(GLib.get_language_names())
 
-    def t(self, chave, **valores):
-        return traduzir(self.idioma, chave, **valores)
+    def t(self, key, **values):
+        return translate(self.language, key, **values)
 
     # --- control loop (asyncio thread) ---
-    async def ciclo(self):
+    async def cycle(self):
         while True:
-            self.acordar.clear()
+            self.wake.clear()
             try:
-                await self.ctl.passo()
+                await self.ctl.step()
             except Exception as e:
-                self.ctl.erro, self.ctl.estado = True, "erro_interno"
-                print(f"{self.t('log_erro')}: {e!r}", flush=True)
-            GLib.idle_add(self.atualizar)
+                self.ctl.error, self.ctl.state = True, "internal_error"
+                print(f"{self.t('log_error')}: {e!r}", flush=True)
+            GLib.idle_add(self.refresh)
             try:
-                await asyncio.wait_for(self.acordar.wait(), INTERVALO)
+                await asyncio.wait_for(self.wake.wait(), INTERVAL)
             except asyncio.TimeoutError:
                 pass
 
-    def no_laco(self, func, *args):
-        def executar():
+    def in_loop(self, func, *args):
+        def run():
             func(*args)
-            self.acordar.set()
-        self.loop.call_soon_threadsafe(executar)
+            self.wake.set()
 
-    def avisar(self, chave, **valores):
-        if "estado" in valores:
-            valores["estado"] = self.t(valores["estado"])
-        titulo, texto = self.t(f"{chave}_titulo"), self.t(chave, **valores)
-        print(f"{titulo}: {texto}", flush=True)
-        def mostrar():
+        self.loop.call_soon_threadsafe(run)
+
+    def notify(self, key, **values):
+        if "state" in values:
+            values["state"] = self.t(values["state"])
+        title, text = self.t(f"{key}_title"), self.t(key, **values)
+        print(f"{title}: {text}", flush=True)
+
+        def show():
             try:
                 Notify.set_app_name(self.t("app"))
-                Notify.Notification.new(titulo, texto, "battery").show()
+                Notify.Notification.new(title, text, "battery").show()
             except GLib.Error:
                 pass
-        GLib.idle_add(mostrar)
+
+        GLib.idle_add(show)
 
     # --- menu ---
-    def montar_menu(self):
-        self.ind = AI.Indicator.new("limite-bateria", "battery-missing-symbolic",
-                                    AI.IndicatorCategory.HARDWARE)
+    def build_menu(self):
+        self.ind = AI.Indicator.new(
+            "tapo-battery-limit", "battery-missing-symbolic", AI.IndicatorCategory.HARDWARE
+        )
         self.ind.set_status(AI.IndicatorStatus.ACTIVE)
         menu = Gtk.Menu()
-        self.linha = Gtk.MenuItem(sensitive=False)
-        self.op_limite = Gtk.RadioMenuItem(label="")
-        self.op_livre = Gtk.RadioMenuItem.new_with_label_from_widget(
-            self.op_limite, "")
-        (self.op_limite if self.cfg.ativo else self.op_livre).set_active(True)
-        self.op_limite.connect("toggled", self.ao_alternar)
-        ajustar = Gtk.MenuItem(label="")
-        ajustar.connect("activate", lambda _: self.pedir_limite())
+        self.status_item = Gtk.MenuItem(sensitive=False)
+        self.limit_option = Gtk.RadioMenuItem(label="")
+        self.full_option = Gtk.RadioMenuItem.new_with_label_from_widget(self.limit_option, "")
+        (self.limit_option if self.cfg.enabled else self.full_option).set_active(True)
+        self.limit_option.connect("toggled", self.on_toggle)
+        set_limit = Gtk.MenuItem(label="")
+        set_limit.connect("activate", lambda _: self.ask_limit())
         login = Gtk.MenuItem(label="")
-        login.connect("activate", lambda _: self.pedir_login())
-        sair = Gtk.MenuItem(label="")
-        sair.connect("activate", lambda _: self.sair())
-        idioma = Gtk.MenuItem(label="")
-        submenu, grupo = Gtk.Menu(), None
-        for codigo, nome in IDIOMAS.items():
-            grupo = Gtk.RadioMenuItem.new_with_label_from_widget(grupo, nome)
-            grupo.set_active(codigo == self.idioma)
-            grupo.connect("toggled", self.ao_mudar_idioma, codigo)
-            submenu.append(grupo)
-        idioma.set_submenu(submenu)
-        self.rotulos = {"livre": self.op_livre, "ajustar": ajustar, "conta": login,
-                        "idioma": idioma, "sair": sair}
-        for item in (self.linha, Gtk.SeparatorMenuItem(), self.op_limite, self.op_livre,
-                     Gtk.SeparatorMenuItem(), ajustar, login, idioma, Gtk.SeparatorMenuItem(), sair):
+        login.connect("activate", lambda _: self.ask_login())
+        quit = Gtk.MenuItem(label="")
+        quit.connect("activate", lambda _: self.quit())
+        language = Gtk.MenuItem(label="")
+        submenu, group = Gtk.Menu(), None
+        for code, name in LANGUAGES.items():
+            group = Gtk.RadioMenuItem.new_with_label_from_widget(group, name)
+            group.set_active(code == self.language)
+            group.connect("toggled", self.on_language, code)
+            submenu.append(group)
+        language.set_submenu(submenu)
+        self.labels = {
+            "charge_full": self.full_option,
+            "set_limit": set_limit,
+            "account": login,
+            "language": language,
+            "quit": quit,
+        }
+        for item in (
+            self.status_item,
+            Gtk.SeparatorMenuItem(),
+            self.limit_option,
+            self.full_option,
+            Gtk.SeparatorMenuItem(),
+            set_limit,
+            login,
+            language,
+            Gtk.SeparatorMenuItem(),
+            quit,
+        ):
             menu.append(item)
         menu.show_all()
         self.ind.set_menu(menu)
-        self.atualizar()
+        self.refresh()
 
-    def atualizar(self):
-        for chave, item in self.rotulos.items():
-            item.set_label(self.t(chave))
+    def refresh(self):
+        for key, item in self.labels.items():
+            item.set_label(self.t(key))
         self.ind.set_title(self.t("app"))
-        nivel, na_energia = ler_energia()
-        tomada = {True: self.t("tomada_ligada"), False: self.t("tomada_desligada"),
-                  None: None}[self.ctl.tomada_ligada]
-        self.linha.set_label(" · ".join(filter(None, (f"{nivel}%", tomada, self.t(self.ctl.estado)))))
-        self.op_limite.set_label(self.t("limitar", limite=self.cfg.limite))
-        self.atualizando = True
-        (self.op_limite if self.cfg.ativo else self.op_livre).set_active(True)
-        self.atualizando = False
-        if self.ctl.erro:
-            icone = "dialog-warning-symbolic"
+        level, powered = read_system_power()
+        plug = {True: self.t("plug_on"), False: self.t("plug_off"), None: None}[self.ctl.plug_on]
+        self.status_item.set_label(
+            " · ".join(filter(None, (f"{level}%", plug, self.t(self.ctl.state))))
+        )
+        self.limit_option.set_label(self.t("limit_to", limit=self.cfg.limit))
+        self.refreshing = True
+        (self.limit_option if self.cfg.enabled else self.full_option).set_active(True)
+        self.refreshing = False
+        if self.ctl.error:
+            icon = "dialog-warning-symbolic"
         else:
-            sufixo = "-plugged-in" if self.cfg.ativo else "-charging" if na_energia else ""
-            icone = f"battery-level-{nivel // 10 * 10}{sufixo}-symbolic"
-        self.ind.set_icon_full(icone, self.t("app"))
-        self.ind.set_label(f"≤{self.cfg.limite}%" if self.cfg.ativo else "100%", "100%")
+            suffix = "-plugged-in" if self.cfg.enabled else "-charging" if powered else ""
+            icon = f"battery-level-{level // 10 * 10}{suffix}-symbolic"
+        self.ind.set_icon_full(icon, self.t("app"))
+        self.ind.set_label(f"≤{self.cfg.limit}%" if self.cfg.enabled else "100%", "100%")
         return False
 
-    def ao_alternar(self, item):
-        if not self.atualizando:
-            self.no_laco(self.ctl.definir_ativo, item.get_active())
+    def on_toggle(self, item):
+        if not self.refreshing:
+            self.in_loop(self.ctl.set_enabled, item.get_active())
 
-    def ao_mudar_idioma(self, item, codigo):
+    def on_language(self, item, code):
         if item.get_active():
-            self.cfg.idioma = codigo
-            self.cfg.salvar()
-            self.atualizar()
-            if self.inibidor is not None:  # the reason is shown by "systemd-inhibit --list"
-                antigo = self.inibidor
-                self.inibir()
-                if self.inibidor != antigo:
-                    os.close(antigo)
+            self.cfg.language = code
+            self.cfg.save()
+            self.refresh()
+            if self.inhibitor is not None:  # the reason is shown by "systemd-inhibit --list"
+                old = self.inhibitor
+                self.inhibit()
+                if self.inhibitor != old:
+                    os.close(old)
 
-    def dialogo(self, titulo):
-        d = Gtk.Dialog(title=self.t(titulo))
-        d.add_buttons(self.t("cancelar"), Gtk.ResponseType.CANCEL,
-                      self.t("salvar"), Gtk.ResponseType.OK)
+    def dialog(self, title):
+        d = Gtk.Dialog(title=self.t(title))
+        d.add_buttons(
+            self.t("cancel"), Gtk.ResponseType.CANCEL, self.t("save"), Gtk.ResponseType.OK
+        )
         return d
 
-    def pedir_limite(self):
-        d = self.dialogo("limite_titulo")
+    def ask_limit(self):
+        d = self.dialog("limit_title")
         d.set_default_response(Gtk.ResponseType.OK)
-        campo = Gtk.SpinButton.new_with_range(30, 95, 1)
-        campo.set_value(self.cfg.limite)
-        campo.set_activates_default(True)
-        self.preencher(d, [(self.t("limite_campo"), campo)],
-                       self.t("limite_nota", margem=self.cfg.margem))
+        field = Gtk.SpinButton.new_with_range(30, 95, 1)
+        field.set_value(self.cfg.limit)
+        field.set_activates_default(True)
+        self.fill(d, [(self.t("limit_field"), field)], self.t("limit_note", margin=self.cfg.margin))
         if d.run() == Gtk.ResponseType.OK:
-            campo.update()
-            self.cfg.limite = campo.get_value_as_int()
-            self.cfg.salvar()
-            self.loop.call_soon_threadsafe(self.acordar.set)
-            self.atualizar()
+            field.update()
+            self.cfg.limit = field.get_value_as_int()
+            self.cfg.save()
+            self.loop.call_soon_threadsafe(self.wake.set)
+            self.refresh()
         d.destroy()
 
-    def pedir_login(self):
-        d = self.dialogo("conta_titulo")
+    def ask_login(self):
+        d = self.dialog("account_title")
         d.set_default_response(Gtk.ResponseType.OK)
         email = Gtk.Entry(activates_default=True, width_chars=32)
-        senha = Gtk.Entry(activates_default=True, visibility=False,
-                          input_purpose=Gtk.InputPurpose.PASSWORD)
-        self.preencher(d, [(self.t("email"), email), (self.t("senha"), senha)],
-                       self.t("conta_nota"))
-        if d.run() == Gtk.ResponseType.OK and email.get_text().strip() and senha.get_text():
-            cred = (email.get_text().strip(), senha.get_text())
+        password = Gtk.Entry(
+            activates_default=True, visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD
+        )
+        self.fill(
+            d, [(self.t("email"), email), (self.t("password"), password)], self.t("account_note")
+        )
+        if d.run() == Gtk.ResponseType.OK and email.get_text().strip() and password.get_text():
+            cred = (email.get_text().strip(), password.get_text())
             try:
-                salvar_login(cred, self.t("chaveiro_rotulo"))
+                save_login(cred, self.t("keyring_label"))
             except GLib.Error as e:
                 print(e.message, flush=True)
-                self.avisar("guardar")
-            self.no_laco(self.ctl.novas_credenciais, cred)
+                self.notify("not_saved")
+            self.in_loop(self.ctl.set_credentials, cred)
         d.destroy()
         return False
 
     @staticmethod
-    def preencher(dialogo, campos, nota):
-        grade = Gtk.Grid(row_spacing=10, column_spacing=12, margin=16)
-        for i, (rotulo, campo) in enumerate(campos):
-            grade.attach(Gtk.Label(label=rotulo, xalign=0), 0, i, 1, 1)
-            grade.attach(campo, 1, i, 1, 1)
-        grade.attach(Gtk.Label(label=nota, xalign=0), 0, len(campos), 2, 1)
-        dialogo.get_content_area().add(grade)
-        dialogo.show_all()
+    def fill(dialog, rows, note):
+        grid = Gtk.Grid(row_spacing=10, column_spacing=12, margin=16)
+        for i, (label, field) in enumerate(rows):
+            grid.attach(Gtk.Label(label=label, xalign=0), 0, i, 1, 1)
+            grid.attach(field, 1, i, 1, 1)
+        grid.attach(Gtk.Label(label=note, xalign=0), 0, len(rows), 2, 1)
+        dialog.get_content_area().add(grid)
+        dialog.show_all()
 
-    def sair(self):
+    def quit(self):
         # Nothing turns the plug back on without the app: restore power before quitting.
-        async def encerrar():
-            if self.ctl.tomada_ligada is False:
-                await self.ctl.tomada.acionar(True)
+        async def restore_power():
+            if self.ctl.plug_on is False:
+                await self.ctl.plug.switch(True)
+
         try:
-            asyncio.run_coroutine_threadsafe(encerrar(), self.loop).result(20)
+            asyncio.run_coroutine_threadsafe(restore_power(), self.loop).result(20)
         except Exception:
-            self.avisar("ficou_desligada")
+            self.notify("left_off")
         Gtk.main_quit()
 
     # --- suspend/shutdown: hold the system for up to ~4 s to turn the plug off ---
-    def vigiar_suspensao(self):
+    def watch_suspend(self):
         self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-        for sinal in ("PrepareForSleep", "PrepareForShutdown"):
-            self.bus.signal_subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager",
-                                      sinal, "/org/freedesktop/login1", None,
-                                      Gio.DBusSignalFlags.NONE, self.ao_parar)
-        self.inibir()
+        for signal_name in ("PrepareForSleep", "PrepareForShutdown"):
+            self.bus.signal_subscribe(
+                "org.freedesktop.login1",
+                "org.freedesktop.login1.Manager",
+                signal_name,
+                "/org/freedesktop/login1",
+                None,
+                Gio.DBusSignalFlags.NONE,
+                self.on_stop,
+            )
+        self.inhibit()
 
-    def inibir(self):
+    def inhibit(self):
         try:
             _, fds = self.bus.call_with_unix_fd_list_sync(
-                "org.freedesktop.login1", "/org/freedesktop/login1",
-                "org.freedesktop.login1.Manager", "Inhibit",
-                GLib.Variant("(ssss)", ("sleep:shutdown", self.t("app"),
-                                        self.t("inibidor"), "delay")),
-                GLib.VariantType("(h)"), Gio.DBusCallFlags.NONE, -1, None, None)
-            self.inibidor = fds.steal_fds()[0]
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                "Inhibit",
+                GLib.Variant(
+                    "(ssss)", ("sleep:shutdown", self.t("app"), self.t("inhibitor"), "delay")
+                ),
+                GLib.VariantType("(h)"),
+                Gio.DBusCallFlags.NONE,
+                -1,
+                None,
+                None,
+            )
+            self.inhibitor = fds.steal_fds()[0]
         except GLib.Error as e:
-            print(f"{self.t('log_erro')}: {e.message}", flush=True)
+            print(f"{self.t('log_error')}: {e.message}", flush=True)
 
-    def ao_parar(self, _c, _s, _p, _i, _sinal, parametros):
-        if parametros.unpack()[0]:
+    def on_stop(self, _c, _s, _p, _i, _signal, params):
+        if params.unpack()[0]:
             try:
-                asyncio.run_coroutine_threadsafe(self.ctl.antes_de_parar(), self.loop).result(4)
+                asyncio.run_coroutine_threadsafe(self.ctl.before_stop(), self.loop).result(4)
             except Exception as e:
-                print(f"{self.t('log_erro')}: {e!r}", flush=True)
-            if self.inibidor is not None:
-                os.close(self.inibidor)
-                self.inibidor = None
+                print(f"{self.t('log_error')}: {e!r}", flush=True)
+            if self.inhibitor is not None:
+                os.close(self.inhibitor)
+                self.inhibitor = None
         else:
-            if self.inibidor is None:
-                self.inibir()
-            self.loop.call_soon_threadsafe(self.acordar.set)
+            if self.inhibitor is None:
+                self.inhibit()
+            self.loop.call_soon_threadsafe(self.wake.set)
 
 
 if __name__ == "__main__":
-    Notify.init("limite-bateria")
+    Notify.init("tapo-battery-limit")
     App()
     Gtk.main()
