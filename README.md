@@ -110,3 +110,7 @@ The plug's newer firmware uses the TPAP protocol, which the `tapo` library suppo
 
 Uses [tapo](https://github.com/mihai-dinculescu/tapo) by Mihai Dinculescu. This project is not
 affiliated with TP-Link.
+
+## License
+
+[MIT](LICENSE)
