@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 import controller
 from controller import Config, Controller, LoginRejected, PlugMissing, decide
+from sound import mute, unmute
 from texts import TEXTS, system_language
 
 controller.CONFIG = Path(tempfile.mkdtemp()) / "config.json"
@@ -135,6 +136,20 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({c for c in used if c not in TEXTS and c != "off"}, set())
         for c, (pt, en) in TEXTS.items():
             self.assertEqual(re.findall(r"{\w+}", pt), re.findall(r"{\w+}", en), c)
+
+    def test_sound_is_muted_and_restored(self):
+        with tempfile.TemporaryDirectory() as sounds:
+            path = Path(sounds) / "Yaru/stereo/power-plug.disabled"
+            mute("Yaru", sounds)
+            mute("Yaru", sounds)  # e.g. left behind by a crash
+            self.assertTrue(path.exists())
+            unmute("Yaru", sounds)
+            unmute("Yaru", sounds)
+            self.assertFalse(path.exists())
+            path.touch()  # muted by the user
+            mute("Yaru", sounds)
+            unmute("Yaru", sounds)
+            self.assertTrue(path.exists())
 
     def test_system_language(self):
         for names, expected in [

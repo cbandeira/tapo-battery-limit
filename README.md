@@ -26,6 +26,9 @@ Safeguards:
 - **Low battery:** you get a notification at 20% if the charger has no power.
 - **Quitting** from the menu turns the plug back on.
 
+GNOME plays a sound whenever the charger gets power, even with system sounds turned off. The app
+mutes that one sound while it is running and restores it when it closes.
+
 The interface is available in English and Portuguese. It follows the system language, and you can
 change it in the **Language** menu.
 

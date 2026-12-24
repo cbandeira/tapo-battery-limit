@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import signal
 import threading
 
 import gi
@@ -14,6 +15,7 @@ gi.require_version("Notify", "0.7")
 from gi.repository import AyatanaAppIndicator3 as AI, Gio, GLib, Gtk, Notify, Secret
 
 from controller import Config, Controller, Plug, read_system_power
+from sound import mute, unmute
 from texts import LANGUAGES, system_language, translate
 
 INTERVAL = 30
@@ -307,5 +309,21 @@ class App:
 
 if __name__ == "__main__":
     Notify.init("tapo-battery-limit")
-    App()
-    Gtk.main()
+    theme = Gio.Settings.new("org.gnome.desktop.sound").get_string("theme-name")
+    sounds = os.path.join(GLib.get_user_data_dir(), "sounds")
+
+    def on_signal(*_):  # systemd stops the app with SIGTERM
+        unmute(theme, sounds)
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    try:
+        mute(theme, sounds)
+    except OSError as e:
+        print(repr(e), flush=True)
+    try:
+        App()
+        Gtk.main()
+    finally:
+        unmute(theme, sounds)

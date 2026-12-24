@@ -5,7 +5,7 @@ LANGUAGES = {"pt": "Português", "en": "English"}
 TEXTS = {
     # key: (Portuguese, English)
     "app": ("Limite de bateria", "Battery limit"),
-    "starting": ("starting", "starting"),
+    "starting": ("iniciando", "starting"),
     "plug_on": ("tomada ligada", "plug on"),
     "plug_off": ("tomada desligada", "plug off"),
     # menu
@@ -36,7 +36,7 @@ TEXTS = {
     "keyring_label": ("Limite de bateria (conta Tapo)", "Battery limit (Tapo account)"),
     # states
     "no_limit": ("sem limite", "no limit"),
-    "charging": ("charging", "charging"),
+    "charging": ("carregando", "charging"),
     "unplugged": ("carregador desconectado", "charger unplugged"),
     "other_charger": ("em outro carregador, sem controle", "on another charger, no control"),
     "on_battery": ("usando a bateria", "running on battery"),
